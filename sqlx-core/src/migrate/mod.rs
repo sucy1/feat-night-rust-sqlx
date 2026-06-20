@@ -4,6 +4,7 @@ mod migrate;
 mod migration;
 mod migration_type;
 mod migrator;
+mod rollback;
 mod source;
 
 pub use error::MigrateError;
