@@ -12,6 +12,7 @@ pub use migrate::{Migrate, MigrateDatabase};
 pub use migration::{AppliedMigration, Migration};
 pub use migration_type::MigrationType;
 pub use migrator::Migrator;
+pub use rollback::{RollbackStep, RollbackTarget};
 pub use source::{MigrationSource, ResolveConfig, ResolveWith};
 
 #[doc(hidden)]

@@ -303,6 +303,201 @@ async fn rollback_single_migration(
     Ok(())
 }
 
+#[sqlx::test(migrations = false)]
+async fn rollback_n(mut conn: PoolConnection<Sqlite>) -> anyhow::Result<()> {
+    clean_up(&mut conn).await?;
+
+    let migrator = Migrator::new(Path::new("tests/sqlite/migrations_reversible")).await?;
+
+    let n = migrator.rollback_n(&mut conn, 5).await?;
+    assert_eq!(n, 0, "rollback_n with no applied migrations should return 0");
+
+    migrator.run(&mut conn).await?;
+
+    let n = migrator.rollback_n(&mut conn, 1).await?;
+    assert_eq!(n, 1);
+
+    let res: i64 = conn
+        .fetch_one("SELECT some_payload FROM migrations_reversible_test")
+        .await?
+        .get(0);
+    assert_eq!(res, 100);
+
+    let count: i64 = conn
+        .fetch_one("SELECT COUNT(*) FROM _sqlx_migrations")
+        .await?
+        .get(0);
+    assert_eq!(count, 1);
+
+    migrator.run(&mut conn).await?;
+
+    let n = migrator.rollback_n(&mut conn, 3).await?;
+    assert_eq!(n, 2, "rollback_n(3) with 2 applied should rollback both");
+
+    let count: i64 = conn
+        .fetch_one("SELECT COUNT(*) FROM _sqlx_migrations")
+        .await?
+        .get(0);
+    assert_eq!(count, 0);
+
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn rollback_to_version(mut conn: PoolConnection<Sqlite>) -> anyhow::Result<()> {
+    clean_up(&mut conn).await?;
+
+    let migrator = Migrator::new(Path::new("tests/sqlite/migrations_reversible")).await?;
+
+    let n = migrator.rollback_to(&mut conn, 0).await?;
+    assert_eq!(n, 0);
+
+    migrator.run(&mut conn).await?;
+
+    let n = migrator.rollback_to(&mut conn, 20220721124650).await?;
+    assert_eq!(n, 1);
+
+    let res: i64 = conn
+        .fetch_one("SELECT some_payload FROM migrations_reversible_test")
+        .await?
+        .get(0);
+    assert_eq!(res, 100);
+
+    let count: i64 = conn
+        .fetch_one("SELECT COUNT(*) FROM _sqlx_migrations")
+        .await?
+        .get(0);
+    assert_eq!(count, 1);
+
+    migrator.run(&mut conn).await?;
+
+    let n = migrator.rollback_to(&mut conn, -1).await?;
+    assert_eq!(n, 2);
+
+    let count: i64 = conn
+        .fetch_one("SELECT COUNT(*) FROM _sqlx_migrations")
+        .await?
+        .get(0);
+    assert_eq!(count, 0);
+
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn plan_rollback_last(mut conn: PoolConnection<Sqlite>) -> anyhow::Result<()> {
+    clean_up(&mut conn).await?;
+
+    let migrator = Migrator::new(Path::new("tests/sqlite/migrations_reversible")).await?;
+
+    let plan = migrator.plan_rollback(&mut conn).await?;
+    assert!(plan.is_empty(), "plan_rollback with no applied should be empty");
+
+    migrator.run(&mut conn).await?;
+
+    let plan = migrator.plan_rollback(&mut conn).await?;
+    assert_eq!(plan.len(), 1);
+    assert_eq!(plan[0].version, 20220721125033);
+    assert_eq!(plan[0].description, "add_value");
+    assert!(plan[0].down_sql().contains("UPDATE"));
+
+    let count: i64 = conn
+        .fetch_one("SELECT COUNT(*) FROM _sqlx_migrations")
+        .await?
+        .get(0);
+    assert_eq!(count, 2, "plan_rollback must not modify database");
+
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn plan_rollback_n(mut conn: PoolConnection<Sqlite>) -> anyhow::Result<()> {
+    clean_up(&mut conn).await?;
+
+    let migrator = Migrator::new(Path::new("tests/sqlite/migrations_reversible")).await?;
+
+    migrator.run(&mut conn).await?;
+
+    let plan = migrator.plan_rollback_n(&mut conn, 1).await?;
+    assert_eq!(plan.len(), 1);
+    assert_eq!(plan[0].version, 20220721125033);
+
+    let plan = migrator.plan_rollback_n(&mut conn, 10).await?;
+    assert_eq!(plan.len(), 2);
+    assert_eq!(plan[0].version, 20220721125033);
+    assert_eq!(plan[1].version, 20220721124650);
+
+    let count: i64 = conn
+        .fetch_one("SELECT COUNT(*) FROM _sqlx_migrations")
+        .await?
+        .get(0);
+    assert_eq!(count, 2, "plan_rollback_n must not modify database");
+
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn plan_rollback_to_version(
+    mut conn: PoolConnection<Sqlite>,
+) -> anyhow::Result<()> {
+    clean_up(&mut conn).await?;
+
+    let migrator = Migrator::new(Path::new("tests/sqlite/migrations_reversible")).await?;
+
+    migrator.run(&mut conn).await?;
+
+    let plan = migrator
+        .plan_rollback_to(&mut conn, 20220721124650)
+        .await?;
+    assert_eq!(plan.len(), 1);
+    assert_eq!(plan[0].version, 20220721125033);
+
+    let plan = migrator.plan_rollback_to(&mut conn, 0).await?;
+    assert_eq!(plan.len(), 2);
+    assert_eq!(plan[0].version, 20220721125033);
+    assert_eq!(plan[1].version, 20220721124650);
+
+    let plan = migrator
+        .plan_rollback_to(&mut conn, 99999999999999).await?;
+    assert_eq!(plan.len(), 0);
+
+    let count: i64 = conn
+        .fetch_one("SELECT COUNT(*) FROM _sqlx_migrations")
+        .await?
+        .get(0);
+    assert_eq!(count, 2, "plan_rollback_to must not modify database");
+
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn plan_then_execute(mut conn: PoolConnection<Sqlite>) -> anyhow::Result<()> {
+    clean_up(&mut conn).await?;
+
+    let migrator = Migrator::new(Path::new("tests/sqlite/migrations_reversible")).await?;
+
+    migrator.run(&mut conn).await?;
+
+    let plan = migrator.plan_rollback_n(&mut conn, 2).await?;
+    assert_eq!(plan.len(), 2);
+
+    for step in &plan {
+        let _ = step.version;
+        let _ = step.down_sql();
+    }
+
+    let n = migrator.rollback_n(&mut conn, 2).await?;
+    assert_eq!(n, 2);
+    assert_eq!(plan.len(), n as usize);
+
+    let count: i64 = conn
+        .fetch_one("SELECT COUNT(*) FROM _sqlx_migrations")
+        .await?
+        .get(0);
+    assert_eq!(count, 0);
+
+    Ok(())
+}
+
 /// Ensure that we have a clean initial state.
 async fn clean_up(conn: &mut SqliteConnection) -> anyhow::Result<()> {
     conn.execute("DROP TABLE migrations_simple_test").await.ok();
